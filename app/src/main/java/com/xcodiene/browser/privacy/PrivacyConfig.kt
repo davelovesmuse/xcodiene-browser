@@ -1,27 +1,47 @@
 package com.xcodiene.browser.privacy
 
 /**
- * Standard tracking protection levels supported by browser policy configuration.
+ * Enhanced Tracking Protection levels mapped to GeckoView ContentBlocking.EtpLevel.
  */
-enum class TrackingProtectionLevel {
-  STANDARD,
-  STRICT,
+enum class TrackingProtectionLevel(val id: String, val label: String) {
+  OFF("off", "Off"),
+  STANDARD("standard", "Standard"),
+  STRICT("strict", "Strict");
+
+  companion object {
+    fun fromId(raw: String?): TrackingProtectionLevel =
+      entries.firstOrNull { it.id == raw } ?: STANDARD
+  }
 }
 
 /**
- * Explicit, transparent user privacy preferences model.
+ * Cookie storage policies mapped directly to GeckoView ContentBlocking.CookieBehavior.
+ */
+enum class CookiePolicy(val id: String, val label: String) {
+  ALLOW_ALL("allow_all", "Allow All"),
+  BLOCK_TRACKERS("block_trackers", "Block Trackers"),
+  BLOCK_CROSS_SITE("block_cross_site", "Isolate Cross-Site"),
+  BLOCK_ALL("block_all", "Block All");
+
+  companion object {
+    fun fromId(raw: String?): CookiePolicy =
+      entries.firstOrNull { it.id == raw } ?: BLOCK_TRACKERS
+  }
+}
+
+/**
+ * Explicit, transparent user privacy preferences backed by real GeckoView 140.0 APIs.
  *
- * Stage 1 defines configuration contracts only.
+ * Does not include fingerprint manipulation, UA spoofing, or anti-abuse bypasses.
  */
 data class PrivacyConfig(
-  val trackingProtectionLevel: TrackingProtectionLevel = TrackingProtectionLevel.STRICT,
-  val httpsOnlyMode: Boolean = true,
-  val clearDataOnExit: Boolean = false,
-  val sendGlobalPrivacyControl: Boolean = true,
+  val trackingProtectionLevel: TrackingProtectionLevel = TrackingProtectionLevel.STANDARD,
+  val cookiePolicy: CookiePolicy = CookiePolicy.BLOCK_TRACKERS,
+  val safeBrowsingEnabled: Boolean = true,
 )
 
 /**
- * Boundary interface for applying user-visible privacy policies to the engine.
+ * Boundary interface for exposing active user-visible privacy policies.
  */
 interface PrivacyPolicyContract {
   fun currentConfig(): PrivacyConfig

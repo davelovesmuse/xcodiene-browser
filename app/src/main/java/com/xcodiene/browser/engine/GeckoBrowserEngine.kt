@@ -3,6 +3,9 @@ package com.xcodiene.browser.engine
 import android.os.Handler
 import android.os.Looper
 import com.xcodiene.browser.common.AppResult
+import com.xcodiene.browser.privacy.TrackingProtectionLevel
+import com.xcodiene.browser.settings.BrowserSettings
+import com.xcodiene.browser.settings.SitePermissionPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,18 +13,36 @@ import kotlinx.coroutines.flow.update
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 
 /**
- * Single-session Mozilla GeckoView 140.0 engine implementation for Stage 2.
+ * Represents an in-app permission prompt triggered by GeckoSession.PermissionDelegate.
+ */
+data class PendingPermissionPrompt(
+  val id: Long,
+  val origin: String,
+  val permissionLabel: String,
+  private val onResolve: (granted: Boolean) -> Unit,
+) {
+  fun resolve(granted: Boolean) {
+    onResolve(granted)
+  }
+}
+
+/**
+ * Single-session Mozilla GeckoView 140.0 engine implementation.
  *
  * Manages:
- * - Lazy, one-time [GeckoRuntime] creation via [GeckoRuntimeProvider]
+ * - Lazy, one-time [org.mozilla.geckoview.GeckoRuntime] creation via [GeckoRuntimeProvider]
  * - Single [GeckoSession] creation, opening prior to display, and clean shutdown
  * - Safe [GeckoView] attach/detach without observer or view leaks
  * - Real URL loading, back/forward navigation, reload, stop, progress, title, security, and error reporting
+ * - Live settings application (tracking protection, cookie behavior, Safe Browsing, theme, locales)
+ * - Live [GeckoSession.PermissionDelegate] honoring user [BrowserSettings.sitePermissions]
+ * - Real session history purge (`purgeHistory()`) and storage clearing
  */
 class GeckoBrowserEngine(
   private val runtimeProvider: GeckoRuntimeProvider,
@@ -37,6 +58,13 @@ class GeckoBrowserEngine(
 
   private val _pageState = MutableStateFlow(BrowserPageState())
   val pageState: StateFlow<BrowserPageState> = _pageState.asStateFlow()
+
+  private val _pendingPermission = MutableStateFlow<PendingPermissionPrompt?>(null)
+  val pendingPermission: StateFlow<PendingPermissionPrompt?> = _pendingPermission.asStateFlow()
+
+  @Volatile
+  private var currentSettings: BrowserSettings = BrowserSettings()
+  private var permissionPromptSeq: Long = 0L
 
   private var activeSession: GeckoSession? = null
   private var attachedView: GeckoView? = null
@@ -56,7 +84,7 @@ class GeckoBrowserEngine(
     override fun onLocationChange(
       session: GeckoSession,
       url: String?,
-      perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+      perms: List<ContentPermission>,
       hasUserGesture: Boolean,
     ) {
       val cleanUrl = url.orEmpty()
@@ -91,7 +119,6 @@ class GeckoBrowserEngine(
           error = mapped,
         )
       }
-      // Return null so the Compose layer renders a clean native error screen instead of custom HTML.
       return null
     }
   }
@@ -146,6 +173,135 @@ class GeckoBrowserEngine(
     }
   }
 
+  private val permissionDelegate = object : GeckoSession.PermissionDelegate {
+    override fun onContentPermissionRequest(
+      session: GeckoSession,
+      perm: ContentPermission,
+    ): GeckoResult<Int>? {
+      val policy = when (perm.permission) {
+        GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION ->
+          currentSettings.sitePermissions.location
+        GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION ->
+          currentSettings.sitePermissions.notifications
+        else -> return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+      }
+
+      val label = when (perm.permission) {
+        GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> "location"
+        GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "notifications"
+        else -> "site permission"
+      }
+
+      return when (policy) {
+        SitePermissionPolicy.BLOCK -> GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+        SitePermissionPolicy.ALLOW -> GeckoResult.fromValue(ContentPermission.VALUE_ALLOW)
+        SitePermissionPolicy.ASK -> {
+          val result = GeckoResult<Int>()
+          enqueuePermissionPrompt(origin = perm.uri, label = label) { granted ->
+            result.complete(
+              if (granted) ContentPermission.VALUE_ALLOW else ContentPermission.VALUE_DENY,
+            )
+          }
+          result
+        }
+      }
+    }
+
+    override fun onMediaPermissionRequest(
+      session: GeckoSession,
+      uri: String,
+      video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+      audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+      callback: GeckoSession.PermissionDelegate.MediaCallback,
+    ) {
+      val wantsVideo = !video.isNullOrEmpty()
+      val wantsAudio = !audio.isNullOrEmpty()
+
+      val videoPolicy = currentSettings.sitePermissions.camera
+      val audioPolicy = currentSettings.sitePermissions.microphone
+
+      val videoBlocked = wantsVideo && videoPolicy == SitePermissionPolicy.BLOCK
+      val audioBlocked = wantsAudio && audioPolicy == SitePermissionPolicy.BLOCK
+
+      if ((!wantsVideo || videoBlocked) && (!wantsAudio || audioBlocked)) {
+        callback.reject()
+        return
+      }
+
+      val needsPrompt = (wantsVideo && videoPolicy == SitePermissionPolicy.ASK) ||
+        (wantsAudio && audioPolicy == SitePermissionPolicy.ASK)
+
+      val allowedVideo = if (wantsVideo && !videoBlocked) video.firstOrNull() else null
+      val allowedAudio = if (wantsAudio && !audioBlocked) audio.firstOrNull() else null
+
+      if (!needsPrompt) {
+        callback.grant(allowedVideo, allowedAudio)
+        return
+      }
+
+      val requestedLabel = buildString {
+        if (wantsVideo && !videoBlocked) append("camera")
+        if (wantsVideo && !videoBlocked && wantsAudio && !audioBlocked) append(" & ")
+        if (wantsAudio && !audioBlocked) append("microphone")
+      }.ifBlank { "media" }
+
+      enqueuePermissionPrompt(origin = uri, label = requestedLabel) { granted ->
+        if (granted) {
+          callback.grant(allowedVideo, allowedAudio)
+        } else {
+          callback.reject()
+        }
+      }
+    }
+
+    override fun onAndroidPermissionsRequest(
+      session: GeckoSession,
+      permissions: Array<out String>?,
+      callback: GeckoSession.PermissionDelegate.Callback,
+    ) {
+      // Android hardware/location/notification runtime permissions are not requested
+      // in Stage 2.5's least-privilege manifest; reject cleanly without crashing.
+      callback.reject()
+    }
+  }
+
+  private fun enqueuePermissionPrompt(
+    origin: String,
+    label: String,
+    onResolve: (Boolean) -> Unit,
+  ) {
+    // Reject any superseded prompt so its GeckoResult/callback never leaks or hangs.
+    _pendingPermission.value?.resolve(false)
+    val id = ++permissionPromptSeq
+    _pendingPermission.value = PendingPermissionPrompt(
+      id = id,
+      origin = origin,
+      permissionLabel = label,
+      onResolve = { granted ->
+        if (_pendingPermission.value?.id == id) {
+          _pendingPermission.value = null
+        }
+        onResolve(granted)
+      },
+    )
+  }
+
+  fun respondToPendingPermission(granted: Boolean) {
+    _pendingPermission.value?.resolve(granted)
+  }
+
+  /**
+   * Applies updated [BrowserSettings] live to both [GeckoRuntime] and the active [GeckoSession].
+   */
+  fun applySettings(settings: BrowserSettings) {
+    currentSettings = settings
+    runOnMainThread {
+      runtimeProvider.applySettings(settings)
+      activeSession?.settings?.useTrackingProtection =
+        settings.privacyConfig.trackingProtectionLevel != TrackingProtectionLevel.OFF
+    }
+  }
+
   override suspend fun initialize(): AppResult<Unit> {
     if (_engineState.value is EngineState.Ready && activeSession?.isOpen == true) {
       return AppResult.Success(Unit)
@@ -154,7 +310,7 @@ class GeckoBrowserEngine(
     _engineState.value = EngineState.Initializing
     return try {
       val initAction = {
-        val runtime = runtimeProvider.getOrCreate()
+        val runtime = runtimeProvider.getOrCreate(currentSettings)
         val session = activeSession ?: createSession().also { activeSession = it }
         if (!session.isOpen) {
           session.open(runtime)
@@ -291,38 +447,25 @@ class GeckoBrowserEngine(
     _pageState.update { it.copy(isLoading = false, progress = 0) }
   }
 
-  fun clearError() {
-    _pageState.update { it.copy(error = null) }
+  /**
+   * Purges back/forward navigation history for the active [GeckoSession].
+   */
+  fun clearSessionHistory(): AppResult<Unit> {
+    val session = activeSession?.takeIf { it.isOpen }
+      ?: return AppResult.Error("No active session to clear history from.")
+    session.purgeHistory()
+    _pageState.update { it.copy(canGoBack = false, canGoForward = false) }
+    return AppResult.Success(Unit)
   }
+
+  suspend fun clearCache(): AppResult<Unit> = runtimeProvider.clearCache()
+
+  suspend fun clearCookiesAndSiteData(): AppResult<Unit> =
+    runtimeProvider.clearCookiesAndSiteData()
 
   override suspend fun shutdown(): AppResult<Unit> {
     return try {
-      val closeAction = {
-        attachedView?.let { view ->
-          if (view.session === activeSession) {
-            view.releaseSession()
-          }
-        }
-        attachedView = null
-
-        activeSession?.let { session ->
-          session.navigationDelegate = null
-          session.progressDelegate = null
-          session.contentDelegate = null
-          if (session.isOpen) {
-            session.close()
-          }
-        }
-        activeSession = null
-        pendingUrl = null
-        _engineState.value = EngineState.Standby
-      }
-
-      if (Looper.myLooper() == Looper.getMainLooper()) {
-        closeAction()
-      } else {
-        mainHandler.post { closeAction() }
-      }
+      runOnMainThread { releaseSessionInternal() }
       AppResult.Success(Unit)
     } catch (t: Throwable) {
       AppResult.Error(message = t.message ?: "Failed to close GeckoSession.", cause = t)
@@ -333,6 +476,13 @@ class GeckoBrowserEngine(
    * Synchronous cleanup entry point for [androidx.lifecycle.ViewModel.onCleared].
    */
   fun releaseSession() {
+    releaseSessionInternal()
+  }
+
+  private fun releaseSessionInternal() {
+    _pendingPermission.value?.resolve(false)
+    _pendingPermission.value = null
+
     attachedView?.let { view ->
       if (view.session === activeSession) {
         view.releaseSession()
@@ -344,6 +494,7 @@ class GeckoBrowserEngine(
       session.navigationDelegate = null
       session.progressDelegate = null
       session.contentDelegate = null
+      session.permissionDelegate = null
       if (session.isOpen) {
         session.close()
       }
@@ -353,16 +504,28 @@ class GeckoBrowserEngine(
     _engineState.value = EngineState.Standby
   }
 
+  private fun runOnMainThread(action: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      action()
+    } else {
+      mainHandler.post(action)
+    }
+  }
+
   private fun createSession(): GeckoSession {
+    val useTrackingProtection =
+      currentSettings.privacyConfig.trackingProtectionLevel != TrackingProtectionLevel.OFF
+
     val settings = GeckoSessionSettings.Builder()
       .usePrivateMode(false)
-      .useTrackingProtection(false)
+      .useTrackingProtection(useTrackingProtection)
       .build()
 
     return GeckoSession(settings).apply {
       navigationDelegate = this@GeckoBrowserEngine.navigationDelegate
       progressDelegate = this@GeckoBrowserEngine.progressDelegate
       contentDelegate = this@GeckoBrowserEngine.contentDelegate
+      permissionDelegate = this@GeckoBrowserEngine.permissionDelegate
     }
   }
 }

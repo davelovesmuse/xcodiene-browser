@@ -1,5 +1,6 @@
 package com.xcodiene.browser.engine
 
+import com.xcodiene.browser.settings.SearchEngine
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -44,7 +45,10 @@ object UrlInputResolver {
   private val ipv4Regex = Regex("^(\\d{1,3}\\.){3}\\d{1,3}(:\\d{1,5})?(/.*)?$")
   private val schemePrefixRegex = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$")
 
-  fun resolve(rawInput: String): ResolvedInput {
+  fun resolve(
+    rawInput: String,
+    searchEngine: SearchEngine = SearchEngine.GOOGLE,
+  ): ResolvedInput {
     val trimmed = rawInput.trim()
     if (trimmed.isEmpty()) {
       return ResolvedInput.Empty
@@ -73,12 +77,12 @@ object UrlInputResolver {
       }
 
       // Otherwise treat ordinary colon-containing text (e.g., "time: now") as a search query.
-      return buildSearch(trimmed)
+      return buildSearch(trimmed, searchEngine)
     }
 
     // Any whitespace implies a natural-language search query.
     if (trimmed.any { it.isWhitespace() }) {
-      return buildSearch(trimmed)
+      return buildSearch(trimmed, searchEngine)
     }
 
     // Bare localhost / IPv4 addresses.
@@ -94,8 +98,8 @@ object UrlInputResolver {
       return validateHttpUrl("https://$trimmed")
     }
 
-    // Default: Google Search query.
-    return buildSearch(trimmed)
+    // Default: selected search provider query.
+    return buildSearch(trimmed, searchEngine)
   }
 
   private fun validateHttpUrl(candidate: String): ResolvedInput {
@@ -125,11 +129,11 @@ object UrlInputResolver {
     }
   }
 
-  private fun buildSearch(query: String): ResolvedInput {
+  private fun buildSearch(query: String, searchEngine: SearchEngine): ResolvedInput {
     val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
     return ResolvedInput.Search(
       query = query,
-      searchUrl = GOOGLE_SEARCH_PREFIX + encoded,
+      searchUrl = searchEngine.queryUrlPrefix + encoded,
     )
   }
 

@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,7 +43,9 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -79,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xcodiene.browser.R
 import com.xcodiene.browser.engine.EngineState
 import com.xcodiene.browser.engine.NavigationError
+import com.xcodiene.browser.ui.settings.SettingsScreen
 
 /**
  * Primary Stage 2 XCODIENE Browser screen powered by Mozilla GeckoView 140.0.
@@ -91,93 +97,167 @@ fun BrowserScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val focusManager = LocalFocusManager.current
 
-  BackHandler(enabled = uiState.pageState.canGoBack) {
+  BackHandler(enabled = uiState.isSettingsOpen) {
+    viewModel.closeSettings()
+  }
+
+  BackHandler(enabled = !uiState.isSettingsOpen && uiState.pageState.canGoBack) {
     viewModel.onGoBack()
   }
 
-  Scaffold(
-    modifier = modifier
-      .fillMaxSize()
-      .imePadding(),
-    containerColor = MaterialTheme.colorScheme.background,
-    contentWindowInsets = WindowInsets.safeDrawing,
-    topBar = {
-      BrowserTopChrome(
-        uiState = uiState,
-        onAddressChanged = viewModel::onAddressChanged,
-        onAddressFocusChanged = viewModel::onAddressFocusChanged,
-        onClearAddress = viewModel::onClearAddress,
-        onSubmit = {
-          if (viewModel.onSubmitAddress()) {
-            focusManager.clearFocus()
-          }
-        },
-        onDismissInputError = viewModel::onDismissInputError,
-      )
-    },
-    bottomBar = {
-      BrowserBottomToolbar(
-        canGoBack = uiState.pageState.canGoBack,
-        canGoForward = uiState.pageState.canGoForward,
-        isLoading = uiState.pageState.isLoading,
-        canReload = uiState.pageState.url.isNotBlank() || uiState.pageState.error != null,
-        onBack = viewModel::onGoBack,
-        onForward = viewModel::onGoForward,
-        onReloadOrStop = viewModel::onReloadOrStop,
-        onHome = {
-          focusManager.clearFocus()
-          viewModel.onOpenHome()
-        },
-      )
-    },
-  ) { innerPadding ->
-    Box(
+  Box(modifier = modifier.fillMaxSize()) {
+    Scaffold(
       modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding)
-        .background(MaterialTheme.colorScheme.background),
-    ) {
-      val isReady = uiState.engineState is EngineState.Ready
-
-      // Real Mozilla GeckoView host surface.
-      GeckoViewContainer(
-        engine = viewModel.engine,
-        isSessionReady = isReady,
-        modifier = Modifier.fillMaxSize(),
-      )
-
-      // Overlay when no URL has been requested yet (clean empty-session start surface).
-      val showStartSurface = uiState.pageState.url.isBlank() &&
-        !uiState.pageState.isLoading &&
-        uiState.pageState.error == null
-
-      AnimatedVisibility(
-        visible = showStartSurface,
-        enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(180)),
+        .imePadding(),
+      containerColor = MaterialTheme.colorScheme.background,
+      contentWindowInsets = WindowInsets.safeDrawing,
+      topBar = {
+        BrowserTopChrome(
+          uiState = uiState,
+          onAddressChanged = viewModel::onAddressChanged,
+          onAddressFocusChanged = viewModel::onAddressFocusChanged,
+          onClearAddress = viewModel::onClearAddress,
+          onSubmit = {
+            if (viewModel.onSubmitAddress()) {
+              focusManager.clearFocus()
+            }
+          },
+          onDismissInputError = viewModel::onDismissInputError,
+          onOpenSettings = {
+            focusManager.clearFocus()
+            viewModel.openSettings()
+          },
+        )
+      },
+      bottomBar = {
+        BrowserBottomToolbar(
+          canGoBack = uiState.pageState.canGoBack,
+          canGoForward = uiState.pageState.canGoForward,
+          isLoading = uiState.pageState.isLoading,
+          canReload = uiState.pageState.url.isNotBlank() || uiState.pageState.error != null,
+          onBack = viewModel::onGoBack,
+          onForward = viewModel::onGoForward,
+          onReloadOrStop = viewModel::onReloadOrStop,
+          onHome = {
+            focusManager.clearFocus()
+            viewModel.onOpenHome()
+          },
+        )
+      },
+    ) { innerPadding ->
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(innerPadding)
+          .background(MaterialTheme.colorScheme.background),
       ) {
-        StartSurfaceOverlay(
-          engineState = uiState.engineState,
-          onOpenGoogle = {
-            focusManager.clearFocus()
-            viewModel.onOpenHome()
-          },
-          onRetryEngine = viewModel::initializeEngine,
-        )
-      }
+        val isReady = uiState.engineState is EngineState.Ready
 
-      // Native navigation error overlay mapped from GeckoView WebRequestError.
-      val currentError = uiState.pageState.error
-      if (currentError != null) {
-        NavigationErrorOverlay(
-          error = currentError,
-          onRetry = viewModel::onRetryError,
-          onOpenGoogle = {
-            focusManager.clearFocus()
-            viewModel.onOpenHome()
-          },
+        // Real Mozilla GeckoView host surface — kept mounted even while Settings is open.
+        GeckoViewContainer(
+          engine = viewModel.engine,
+          isSessionReady = isReady,
+          modifier = Modifier.fillMaxSize(),
         )
+
+        val showStartSurface = uiState.pageState.url.isBlank() &&
+          !uiState.pageState.isLoading &&
+          uiState.pageState.error == null
+
+        AnimatedVisibility(
+          visible = showStartSurface,
+          enter = fadeIn(tween(180)),
+          exit = fadeOut(tween(180)),
+        ) {
+          StartSurfaceOverlay(
+            engineState = uiState.engineState,
+            searchEngineName = uiState.settings.searchEngine.displayName,
+            onOpenHome = {
+              focusManager.clearFocus()
+              viewModel.onOpenHome()
+            },
+            onRetryEngine = viewModel::initializeEngine,
+          )
+        }
+
+        val currentError = uiState.pageState.error
+        if (currentError != null) {
+          NavigationErrorOverlay(
+            error = currentError,
+            onRetry = viewModel::onRetryError,
+            onOpenGoogle = {
+              focusManager.clearFocus()
+              viewModel.onOpenHome()
+            },
+          )
+        }
       }
+    }
+
+    // Non-destructive Settings overlay preserves the exact GeckoSession and webpage underneath.
+    AnimatedVisibility(
+      visible = uiState.isSettingsOpen,
+      enter = slideInHorizontally(initialOffsetX = { it / 3 }, animationSpec = tween(220)) + fadeIn(tween(180)),
+      exit = slideOutHorizontally(targetOffsetX = { it / 3 }, animationSpec = tween(180)) + fadeOut(tween(150)),
+    ) {
+      SettingsScreen(
+        settings = uiState.settings,
+        statusMessage = uiState.settingsStatusMessage,
+        onConsumeStatusMessage = viewModel::consumeSettingsStatusMessage,
+        onBack = viewModel::closeSettings,
+        onTrackingProtectionChanged = viewModel::setTrackingProtectionLevel,
+        onCookiePolicyChanged = viewModel::setCookiePolicy,
+        onSafeBrowsingChanged = viewModel::setSafeBrowsingEnabled,
+        onSearchEngineChanged = viewModel::setSearchEngine,
+        onBrowserLanguageChanged = viewModel::setBrowserLanguage,
+        onSearchSuggestionsChanged = viewModel::setSearchSuggestionsEnabled,
+        onThemeModeChanged = viewModel::setThemeMode,
+        onCameraPermissionChanged = viewModel::setCameraPermission,
+        onMicrophonePermissionChanged = viewModel::setMicrophonePermission,
+        onLocationPermissionChanged = viewModel::setLocationPermission,
+        onNotificationPermissionChanged = viewModel::setNotificationPermission,
+        onClearHistory = viewModel::clearSessionHistory,
+        onClearCache = viewModel::clearCache,
+        onClearCookiesAndSiteData = viewModel::clearCookiesAndSiteData,
+      )
+    }
+
+    uiState.pendingPermission?.let { prompt ->
+      AlertDialog(
+        onDismissRequest = { viewModel.respondToPermission(false) },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+          Text(
+            text = stringResource(R.string.permission_prompt_title),
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        },
+        text = {
+          Text(
+            text = "Allow ${prompt.origin} to access ${prompt.permissionLabel}?",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = { viewModel.respondToPermission(true) },
+            modifier = Modifier.testTag("permission_allow_button"),
+          ) {
+            Text(text = stringResource(R.string.permission_prompt_allow))
+          }
+        },
+        dismissButton = {
+          TextButton(
+            onClick = { viewModel.respondToPermission(false) },
+            modifier = Modifier.testTag("permission_deny_button"),
+          ) {
+            Text(text = stringResource(R.string.permission_prompt_deny))
+          }
+        },
+      )
     }
   }
 }
@@ -190,6 +270,7 @@ private fun BrowserTopChrome(
   onClearAddress: () -> Unit,
   onSubmit: () -> Unit,
   onDismissInputError: () -> Unit,
+  onOpenSettings: () -> Unit,
 ) {
   val page = uiState.pageState
   val displayTitle = when {
@@ -210,11 +291,11 @@ private fun BrowserTopChrome(
     modifier = Modifier.fillMaxWidth(),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-      // Compact Page Title & Security Row
+      // Compact Page Title, Security & Settings Gear Row
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 6.dp),
+          .padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
@@ -252,8 +333,19 @@ private fun BrowserTopChrome(
         } else {
           Text(
             text = stringResource(R.string.brand_wordmark),
-            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.6.sp),
+            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.4.sp),
             color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f),
+          )
+        }
+        IconButton(
+          onClick = onOpenSettings,
+          modifier = Modifier.testTag("settings_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Settings,
+            contentDescription = stringResource(R.string.cd_settings),
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp),
           )
         }
       }
@@ -304,7 +396,7 @@ private fun BrowserTopChrome(
           ) {
             if (uiState.addressInput.isEmpty()) {
               Text(
-                text = stringResource(R.string.browser_address_placeholder),
+                text = "Search ${uiState.settings.searchEngine.displayName} or enter URL",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -535,7 +627,8 @@ private fun BrowserBottomToolbar(
 @Composable
 private fun StartSurfaceOverlay(
   engineState: EngineState,
-  onOpenGoogle: () -> Unit,
+  searchEngineName: String,
+  onOpenHome: () -> Unit,
   onRetryEngine: () -> Unit,
 ) {
   val bg = MaterialTheme.colorScheme.background
@@ -674,7 +767,7 @@ private fun StartSurfaceOverlay(
           Spacer(modifier = Modifier.height(4.dp))
 
           Button(
-            onClick = onOpenGoogle,
+            onClick = onOpenHome,
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
               containerColor = MaterialTheme.colorScheme.primary,
@@ -685,7 +778,7 @@ private fun StartSurfaceOverlay(
               .testTag("open_google_button"),
           ) {
             Text(
-              text = stringResource(R.string.browser_open_google),
+              text = "Open $searchEngineName",
               style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.6.sp),
             )
           }

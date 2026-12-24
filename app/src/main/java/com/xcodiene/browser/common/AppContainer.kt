@@ -3,12 +3,15 @@ package com.xcodiene.browser.common
 import android.content.Context
 import com.xcodiene.browser.engine.GeckoEngineInfo
 import com.xcodiene.browser.engine.GeckoRuntimeProvider
+import com.xcodiene.browser.settings.DataStoreSettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * Manual dependency container for XCODIENE Browser.
  *
- * Exposes core dispatchers, engine metadata, and the process-scoped [GeckoRuntimeProvider]
- * so GeckoRuntime is initialized at most once across Activity recreations.
+ * Exposes process-scoped dispatchers, DataStore settings repository,
+ * engine metadata, and singleton [GeckoRuntimeProvider].
  */
 class AppContainer(
   appContext: Context,
@@ -16,7 +19,13 @@ class AppContainer(
 ) {
   private val applicationContext: Context = appContext.applicationContext
 
+  val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatchers.io)
+
   val engineInfo: GeckoEngineInfo = GeckoEngineInfo()
+
+  val settingsRepository: DataStoreSettingsRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    DataStoreSettingsRepository(applicationContext, applicationScope)
+  }
 
   val geckoRuntimeProvider: GeckoRuntimeProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
     GeckoRuntimeProvider(applicationContext)
