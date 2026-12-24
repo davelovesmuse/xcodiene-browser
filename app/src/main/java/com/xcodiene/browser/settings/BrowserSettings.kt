@@ -1,6 +1,8 @@
 package com.xcodiene.browser.settings
 
+import com.xcodiene.browser.privacy.PermissionHistoryEntry
 import com.xcodiene.browser.privacy.PrivacyConfig
+import com.xcodiene.browser.privacy.SitePermissionRule
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -94,7 +96,17 @@ data class BrowserSettings(
   val searchSuggestionsEnabled: Boolean = false,
   val themeMode: AppThemeMode = AppThemeMode.DARK,
   val sitePermissions: SitePermissionsSettings = SitePermissionsSettings(),
-)
+  val selectedProfileId: String = BrowserProfiles.ID_ANDROID_PHONE,
+  val customProfiles: List<BrowserProfile> = emptyList(),
+  val sitePermissionRules: List<SitePermissionRule> = emptyList(),
+  val permissionHistory: List<PermissionHistoryEntry> = emptyList(),
+) {
+  val activeProfile: BrowserProfile
+    get() = BrowserProfiles.resolveActive(selectedProfileId, customProfiles)
+
+  val allProfiles: List<BrowserProfile>
+    get() = BrowserProfiles.builtInProfiles + customProfiles
+}
 
 /**
  * Persistence boundary for browser settings.

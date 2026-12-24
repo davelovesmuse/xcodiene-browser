@@ -3,11 +3,12 @@ package com.xcodiene.browser.engine
 import android.content.Context
 import com.xcodiene.browser.common.AppResult
 import com.xcodiene.browser.privacy.CookiePolicy
+import com.xcodiene.browser.privacy.PrivacyConfig
 import com.xcodiene.browser.privacy.TrackingProtectionLevel
 import com.xcodiene.browser.settings.AppThemeMode
 import com.xcodiene.browser.settings.BrowserSettings
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -36,12 +37,12 @@ class GeckoRuntimeProvider(
       return existing
     }
 
+    val privacy = initialSettings.privacyConfig
     val contentBlocking = ContentBlocking.Settings.Builder()
-      .cookieBehavior(toGeckoCookieBehavior(initialSettings.privacyConfig.cookiePolicy))
-      .enhancedTrackingProtectionLevel(
-        toGeckoEtpLevel(initialSettings.privacyConfig.trackingProtectionLevel),
-      )
-      .safeBrowsing(toGeckoSafeBrowsing(initialSettings.privacyConfig.safeBrowsingEnabled))
+      .cookieBehavior(toGeckoCookieBehavior(privacy.cookiePolicy, privacy.storageIsolationEnabled))
+      .enhancedTrackingProtectionLevel(toGeckoEtpLevel(privacy.trackingProtectionLevel))
+      .antiTracking(toGeckoAntiTracking(privacy))
+      .safeBrowsing(toGeckoSafeBrowsing(privacy.safeBrowsingEnabled))
       .build()
 
     val settingsBuilder = GeckoRuntimeSettings.Builder()
@@ -81,6 +82,20 @@ class GeckoRuntimeProvider(
       StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.SITE_DATA,
     )
 
+  /**
+   * Clears storage tied to a closed session context ID via GeckoView's
+   * [StorageController.clearDataForSessionContext].
+   */
+  fun clearDataForSessionContext(contextId: String) {
+    val runtime = runtimeInstance ?: return
+    if (contextId.isBlank()) return
+    try {
+      runtime.storageController.clearDataForSessionContext(contextId)
+    } catch (_: Throwable) {
+      // Defensive: do not crash teardown if runtime is already shutting down.
+    }
+  }
+
   /** Returns true if the process-wide [GeckoRuntime] has already been created. */
   fun isInitialized(): Boolean = runtimeInstance != null
 
@@ -110,12 +125,14 @@ class GeckoRuntimeProvider(
   }
 
   private fun applySettingsToRuntime(runtime: GeckoRuntime, settings: BrowserSettings) {
+    val privacy = settings.privacyConfig
     val cb = runtime.settings.contentBlocking
-    cb.setCookieBehavior(toGeckoCookieBehavior(settings.privacyConfig.cookiePolicy))
-    cb.setEnhancedTrackingProtectionLevel(
-      toGeckoEtpLevel(settings.privacyConfig.trackingProtectionLevel),
+    cb.setCookieBehavior(
+      toGeckoCookieBehavior(privacy.cookiePolicy, privacy.storageIsolationEnabled),
     )
-    cb.setSafeBrowsing(toGeckoSafeBrowsing(settings.privacyConfig.safeBrowsingEnabled))
+    cb.setEnhancedTrackingProtectionLevel(toGeckoEtpLevel(privacy.trackingProtectionLevel))
+    cb.setAntiTracking(toGeckoAntiTracking(privacy))
+    cb.setSafeBrowsing(toGeckoSafeBrowsing(privacy.safeBrowsingEnabled))
 
     runtime.settings.setPreferredColorScheme(toGeckoColorScheme(settings.themeMode))
 
@@ -134,12 +151,49 @@ class GeckoRuntimeProvider(
       TrackingProtectionLevel.STRICT -> ContentBlocking.EtpLevel.STRICT
     }
 
-    fun toGeckoCookieBehavior(policy: CookiePolicy): Int = when (policy) {
-      CookiePolicy.ALLOW_ALL -> ContentBlocking.CookieBehavior.ACCEPT_ALL
-      CookiePolicy.BLOCK_TRACKERS -> ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
+    /**
+     * Maps user cookie policy plus storage isolation flag to real GeckoView
+     * [ContentBlocking.CookieBehavior] constants. Storage isolation upgrades
+     * permissive policies to first-party cookie isolation (dFPI).
+     */
+    fun toGeckoCookieBehavior(
+      policy: CookiePolicy,
+      storageIsolationEnabled: Boolean = true,
+    ): Int = when (policy) {
+      CookiePolicy.BLOCK_ALL -> ContentBlocking.CookieBehavior.ACCEPT_NONE
       CookiePolicy.BLOCK_CROSS_SITE ->
         ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
-      CookiePolicy.BLOCK_ALL -> ContentBlocking.CookieBehavior.ACCEPT_NONE
+      CookiePolicy.BLOCK_TRACKERS -> {
+        if (storageIsolationEnabled) {
+          ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+        } else {
+          ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
+        }
+      }
+      CookiePolicy.ALLOW_ALL -> {
+        if (storageIsolationEnabled) {
+          ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+        } else {
+          ContentBlocking.CookieBehavior.ACCEPT_ALL
+        }
+      }
+    }
+
+    /**
+     * Combines Enhanced Tracking Protection level with explicit fingerprinting-tracker
+     * blocking mapped directly to [ContentBlocking.AntiTracking.FINGERPRINTING].
+     */
+    fun toGeckoAntiTracking(privacy: PrivacyConfig): Int {
+      val base = when (privacy.trackingProtectionLevel) {
+        TrackingProtectionLevel.OFF -> ContentBlocking.AntiTracking.NONE
+        TrackingProtectionLevel.STANDARD -> ContentBlocking.AntiTracking.DEFAULT
+        TrackingProtectionLevel.STRICT -> ContentBlocking.AntiTracking.STRICT
+      }
+      return if (privacy.blockFingerprintingTrackers) {
+        base or ContentBlocking.AntiTracking.FINGERPRINTING
+      } else {
+        base and ContentBlocking.AntiTracking.FINGERPRINTING.inv()
+      }
     }
 
     fun toGeckoSafeBrowsing(enabled: Boolean): Int =

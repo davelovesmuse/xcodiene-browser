@@ -3,6 +3,7 @@ package com.xcodiene.browser.common
 import android.content.Context
 import com.xcodiene.browser.engine.GeckoEngineInfo
 import com.xcodiene.browser.engine.GeckoRuntimeProvider
+import com.xcodiene.browser.privacy.VpnStatusMonitor
 import com.xcodiene.browser.settings.DataStoreSettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -11,7 +12,7 @@ import kotlinx.coroutines.SupervisorJob
  * Manual dependency container for XCODIENE Browser.
  *
  * Exposes process-scoped dispatchers, DataStore settings repository,
- * engine metadata, and singleton [GeckoRuntimeProvider].
+ * engine metadata, real VPN status monitor, and singleton [GeckoRuntimeProvider].
  */
 class AppContainer(
   appContext: Context,
@@ -29,6 +30,10 @@ class AppContainer(
 
   val geckoRuntimeProvider: GeckoRuntimeProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
     GeckoRuntimeProvider(applicationContext)
+  }
+
+  val vpnStatusMonitor: VpnStatusMonitor by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    VpnStatusMonitor(applicationContext)
   }
 
   fun context(): Context = applicationContext

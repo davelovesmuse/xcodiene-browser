@@ -12,9 +12,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -98,7 +101,7 @@ fun BrowserScreen(
   val focusManager = LocalFocusManager.current
 
   BackHandler(enabled = uiState.isSettingsOpen) {
-    viewModel.closeSettings()
+    viewModel.navigateSettingsBack()
   }
 
   BackHandler(enabled = !uiState.isSettingsOpen && uiState.pageState.canGoBack) {
@@ -173,9 +176,25 @@ fun BrowserScreen(
           StartSurfaceOverlay(
             engineState = uiState.engineState,
             searchEngineName = uiState.settings.searchEngine.displayName,
+            activeProfileName = uiState.settings.activeProfile.name,
+            protectionLabel = uiState.settings.privacyConfig.trackingProtectionLevel.label,
+            vpnStatusLabel = uiState.networkPrivacy.status.label,
+            isPrivateSession = uiState.sessionInfo.isPrivateSession,
             onOpenHome = {
               focusManager.clearFocus()
               viewModel.onOpenHome()
+            },
+            onOpenProfiles = {
+              focusManager.clearFocus()
+              viewModel.openSettings(com.xcodiene.browser.ui.settings.SettingsRoute.PROFILES)
+            },
+            onOpenPrivacyDashboard = {
+              focusManager.clearFocus()
+              viewModel.openSettings(com.xcodiene.browser.ui.settings.SettingsRoute.HUB)
+            },
+            onOpenIpPrivacy = {
+              focusManager.clearFocus()
+              viewModel.openSettings(com.xcodiene.browser.ui.settings.SettingsRoute.IP_PRIVACY)
             },
             onRetryEngine = viewModel::initializeEngine,
           )
@@ -203,12 +222,29 @@ fun BrowserScreen(
     ) {
       SettingsScreen(
         settings = uiState.settings,
+        networkPrivacy = uiState.networkPrivacy,
+        sessionInfo = uiState.sessionInfo,
+        route = uiState.settingsRoute,
+        searchQuery = uiState.settingsSearchQuery,
         statusMessage = uiState.settingsStatusMessage,
         onConsumeStatusMessage = viewModel::consumeSettingsStatusMessage,
-        onBack = viewModel::closeSettings,
+        onNavigateTo = viewModel::navigateSettingsTo,
+        onBack = viewModel::navigateSettingsBack,
+        onSearchQueryChanged = viewModel::onSettingsSearchChanged,
+        onSelectProfile = viewModel::selectProfile,
+        onSaveCustomProfile = viewModel::saveCustomProfile,
+        onRenameCustomProfile = viewModel::renameCustomProfile,
+        onDeleteCustomProfile = viewModel::deleteCustomProfile,
+        onRestoreDefaultProfiles = viewModel::restoreDefaultProfiles,
         onTrackingProtectionChanged = viewModel::setTrackingProtectionLevel,
         onCookiePolicyChanged = viewModel::setCookiePolicy,
         onSafeBrowsingChanged = viewModel::setSafeBrowsingEnabled,
+        onBlockFingerprintingChanged = viewModel::setBlockFingerprintingTrackers,
+        onStorageIsolationChanged = viewModel::setStorageIsolationEnabled,
+        onResetPrivacyConfiguration = viewModel::resetPrivacyConfiguration,
+        onStartNewPrivacySession = viewModel::startNewPrivacySession,
+        onRefreshVpnStatus = viewModel::refreshVpnStatus,
+        onOpenIpExposureTest = viewModel::onOpenIpExposureTest,
         onSearchEngineChanged = viewModel::setSearchEngine,
         onBrowserLanguageChanged = viewModel::setBrowserLanguage,
         onSearchSuggestionsChanged = viewModel::setSearchSuggestionsEnabled,
@@ -217,6 +253,22 @@ fun BrowserScreen(
         onMicrophonePermissionChanged = viewModel::setMicrophonePermission,
         onLocationPermissionChanged = viewModel::setLocationPermission,
         onNotificationPermissionChanged = viewModel::setNotificationPermission,
+        onUpsertLocationRule = { origin, policy ->
+          viewModel.upsertSitePermissionRule(
+            origin = origin,
+            type = com.xcodiene.browser.privacy.SitePermissionType.LOCATION,
+            policy = policy,
+          )
+        },
+        onRevokeLocationRule = { origin ->
+          viewModel.revokeSitePermissionRule(
+            origin = origin,
+            type = com.xcodiene.browser.privacy.SitePermissionType.LOCATION,
+          )
+        },
+        onRevokeAllLocationRules = viewModel::revokeAllLocationRules,
+        onClearPermissionHistory = viewModel::clearPermissionHistory,
+        onRunSimulatedLocationTest = viewModel::runSimulatedLocationTest,
         onClearHistory = viewModel::clearSessionHistory,
         onClearCache = viewModel::clearCache,
         onClearCookiesAndSiteData = viewModel::clearCookiesAndSiteData,
@@ -229,14 +281,22 @@ fun BrowserScreen(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = {
           Text(
-            text = stringResource(R.string.permission_prompt_title),
+            text = if (prompt.isSimulated) {
+              "Simulated Location Test"
+            } else {
+              stringResource(R.string.permission_prompt_title)
+            },
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface,
           )
         },
         text = {
           Text(
-            text = "Allow ${prompt.origin} to access ${prompt.permissionLabel}?",
+            text = if (prompt.isSimulated) {
+              "SIMULATED TEST DATA: Local check only. Allow ${prompt.origin} to access ${prompt.permissionLabel}? No GPS data is read or sent."
+            } else {
+              "Allow ${prompt.origin} to access ${prompt.permissionLabel}?"
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -624,11 +684,19 @@ private fun BrowserBottomToolbar(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StartSurfaceOverlay(
   engineState: EngineState,
   searchEngineName: String,
+  activeProfileName: String,
+  protectionLabel: String,
+  vpnStatusLabel: String,
+  isPrivateSession: Boolean,
   onOpenHome: () -> Unit,
+  onOpenProfiles: () -> Unit,
+  onOpenPrivacyDashboard: () -> Unit,
+  onOpenIpPrivacy: () -> Unit,
   onRetryEngine: () -> Unit,
 ) {
   val bg = MaterialTheme.colorScheme.background
@@ -666,9 +734,9 @@ private fun StartSurfaceOverlay(
     contentAlignment = Alignment.Center,
   ) {
     Column(
-      modifier = Modifier.widthIn(max = 420.dp),
+      modifier = Modifier.widthIn(max = 440.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       Box(
         modifier = Modifier
@@ -700,9 +768,9 @@ private fun StartSurfaceOverlay(
           color = MaterialTheme.colorScheme.onBackground,
         )
         Text(
-          text = stringResource(R.string.brand_product_label),
+          text = if (isPrivateSession) "PRIVATE SESSION" else stringResource(R.string.brand_product_label),
           style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 4.sp),
-          color = MaterialTheme.colorScheme.secondary,
+          color = if (isPrivateSession) electricBlue else violet,
         )
       }
 
@@ -712,6 +780,32 @@ private fun StartSurfaceOverlay(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
       )
+
+      // Live compact status pills reflecting real engine/DataStore/VPN state
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        HomepageStatusPill(
+          label = "Profile: $activeProfileName",
+          accent = electricBlue,
+          onClick = onOpenProfiles,
+          testTag = "home_profile_pill",
+        )
+        HomepageStatusPill(
+          label = "ETP: $protectionLabel",
+          accent = violet,
+          onClick = onOpenPrivacyDashboard,
+          testTag = "home_etp_pill",
+        )
+        HomepageStatusPill(
+          label = vpnStatusLabel,
+          accent = if (vpnStatusLabel.contains("Active", ignoreCase = true)) electricBlue else violet,
+          onClick = onOpenIpPrivacy,
+          testTag = "home_vpn_pill",
+        )
+      }
 
       when (engineState) {
         EngineState.Standby, EngineState.Initializing -> {
@@ -764,23 +858,38 @@ private fun StartSurfaceOverlay(
             }
           }
 
-          Spacer(modifier = Modifier.height(4.dp))
+          Spacer(modifier = Modifier.height(2.dp))
 
-          Button(
-            onClick = onOpenHome,
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-              containerColor = MaterialTheme.colorScheme.primary,
-              contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            modifier = Modifier
-              .heightIn(min = 48.dp)
-              .testTag("open_google_button"),
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text(
-              text = "Open $searchEngineName",
-              style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.6.sp),
-            )
+            Button(
+              onClick = onOpenHome,
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+              ),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("open_google_button"),
+            ) {
+              Text(
+                text = "Open $searchEngineName",
+                style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.6.sp),
+              )
+            }
+            OutlinedButton(
+              onClick = onOpenPrivacyDashboard,
+              shape = RoundedCornerShape(14.dp),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("home_privacy_button"),
+            ) {
+              Text(text = "Privacy")
+            }
           }
         }
 
@@ -819,6 +928,45 @@ private fun StartSurfaceOverlay(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun HomepageStatusPill(
+  label: String,
+  accent: Color,
+  onClick: () -> Unit,
+  testTag: String,
+) {
+  Surface(
+    shape = RoundedCornerShape(50),
+    color = MaterialTheme.colorScheme.surfaceContainer,
+    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+    modifier = Modifier
+      .heightIn(min = 48.dp)
+      .clip(RoundedCornerShape(50))
+      .clickable(onClick = onClick)
+      .testTag(testTag),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(6.dp)
+          .clip(CircleShape)
+          .background(accent),
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
     }
   }
 }
