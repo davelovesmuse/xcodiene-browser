@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!--
+        GeckoView 140.0 bundles org.mozilla.thirdparty.com.google.android.exoplayer2.util.NotificationUtil.
+        Stage 2 does not post user notifications; intentionally omit POST_NOTIFICATIONS per least-privilege.
+        Remove this entry if notification features (e.g., downloads) are added in a later stage.
+    -->
+    <issue id="NotificationPermission">
+        <ignore regexp="org\.mozilla\.thirdparty\.com\.google\.android\.exoplayer2\.util\.NotificationUtil" />
+    </issue>
+</lint>

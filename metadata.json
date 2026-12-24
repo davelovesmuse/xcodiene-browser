@@ -1,0 +1,6 @@
+{
+  "name": "XCODIENE Browser",
+  "description": "A privacy-focused native Android browser built with Kotlin, Jetpack Compose, and Mozilla GeckoView.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
